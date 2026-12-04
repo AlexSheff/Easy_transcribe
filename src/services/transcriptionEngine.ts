@@ -267,6 +267,28 @@ export class OfflineTranscriptionEngine {
       }
     }, 450);
 
+    if (file.size > 512 * 1024 * 1024) {
+      try {
+        const hRes = await fetch(`${serverUrl}/health`, { signal: options.signal });
+        if (hRes.ok) {
+          const hData = await hRes.json();
+          const maxMb = Number(hData?.max_upload_mb);
+          const fileMb = Math.round(file.size / (1024 * 1024));
+          if (Number.isFinite(maxMb) && maxMb > 0 && fileMb > maxMb) {
+            throw new Error(
+              `File "${file.name}" (${fileMb} MB) exceeds the local server upload limit (${maxMb} MB). ` +
+              `Use Media Converter to extract audio first, or set EASY_TSCRIBE_MAX_UPLOAD_MB higher.`
+            );
+          }
+        }
+      } catch (preErr: any) {
+        if (preErr?.message?.includes('exceeds the local server upload limit')) {
+          throw preErr;
+        }
+        /* fall through to POST so real connection errors are handled uniformly */
+      }
+    }
+
     let resp: Response;
     try {
       resp = await fetch(`${serverUrl}/transcribe?${query.toString()}`, {
@@ -280,9 +302,35 @@ export class OfflineTranscriptionEngine {
       if (networkErr?.name === 'AbortError' || options.signal?.aborted) {
         throw new Error('CANCELLED');
       }
+      // Chrome reports ERR_CONNECTION_RESET as "Failed to fetch" when the server rejects a huge body (413) early.
+      try {
+        const probe = await fetch(`${serverUrl}/health`);
+        if (probe.ok) {
+          const hData = await probe.json().catch(() => ({}));
+          const maxMb = Number(hData?.max_upload_mb);
+          const fileMb = Math.round(file.size / (1024 * 1024));
+          if (Number.isFinite(maxMb) && maxMb > 0 && fileMb > maxMb) {
+            throw new Error(
+              `File "${file.name}" (${fileMb} MB) exceeds the local server upload limit (${maxMb} MB). ` +
+              `Use Media Converter to extract audio first, or set EASY_TSCRIBE_MAX_UPLOAD_MB higher.`
+            );
+          }
+          throw new Error(
+            `Local server at ${serverUrl} is online, but rejected or reset the upload for "${file.name}" (${fileMb} MB). ` +
+            `If this is a large video, extract its audio track in Media Converter first.`
+          );
+        }
+      } catch (probeErr: any) {
+        if (
+          probeErr?.message?.includes('exceeds the local server upload limit') ||
+          probeErr?.message?.includes('rejected or reset the upload')
+        ) {
+          throw probeErr;
+        }
+      }
       throw new Error(
         `Local server is unreachable at ${serverUrl} (${networkErr?.message || 'connection refused'}). ` +
-        `Start it with "python server_faster_whisper.py" (see README).`
+        `Check that "python server_faster_whisper.py" is running (and restart any older server window so it allows this port).`
       );
     } finally {
       clearInterval(pollTimer);

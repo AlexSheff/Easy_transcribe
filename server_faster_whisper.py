@@ -20,7 +20,7 @@ Usage:
 Environment variables:
     HF_HUB_CACHE / HF_HOME            location of the Hugging Face cache
     EASY_TSCRIBE_ORIGINS              extra allowed browser origins (comma separated)
-    EASY_TSCRIBE_MAX_UPLOAD_MB        request size limit (default 1024)
+    EASY_TSCRIBE_MAX_UPLOAD_MB        request size limit (default 8192)
     EASY_TSCRIBE_MAX_SPEAKERS         upper bound on detected speakers (default 3)
     EASY_TSCRIBE_MIN_SILHOUETTE       how clearly separated speakers must be to split (default 0.08)
 """
@@ -90,13 +90,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TRANSCRIPTS_DIR = os.path.join(BASE_DIR, "transcripts")
 OUTPUTS_DIR = os.environ.get("EASY_TSCRIBE_OUTPUTS_DIR") or os.path.join(BASE_DIR, "outputs")
 
-DEFAULT_ORIGINS = {"http://localhost:3000", "http://127.0.0.1:3000"}
+DEFAULT_ORIGINS = {
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+}
 ALLOWED_ORIGINS = set(DEFAULT_ORIGINS)
 for _o in os.environ.get("EASY_TSCRIBE_ORIGINS", "").split(","):
     if _o.strip():
         ALLOWED_ORIGINS.add(_o.strip().rstrip("/"))
 
-MAX_UPLOAD_BYTES = int(float(os.environ.get("EASY_TSCRIBE_MAX_UPLOAD_MB", "1024")) * 1024 * 1024)
+MAX_UPLOAD_BYTES = int(float(os.environ.get("EASY_TSCRIBE_MAX_UPLOAD_MB", "8192")) * 1024 * 1024)
 DEFAULT_MAX_SPEAKERS = max(1, int(os.environ.get("EASY_TSCRIBE_MAX_SPEAKERS", "3")))
 # Minimum silhouette score for accepting a split into more than one speaker.
 MIN_SILHOUETTE = float(os.environ.get("EASY_TSCRIBE_MIN_SILHOUETTE", "0.08"))
@@ -183,6 +188,7 @@ _JOBS_LOCK = threading.Lock()
 
 diarizer_model = None
 diarizer_type = "none"
+_diarizer_lock = threading.Lock()
 
 
 def set_job_progress(job_id, progress, stage):
@@ -254,70 +260,71 @@ def get_whisper_model(model_ref, device="auto", compute_type="auto"):
 def init_speaker_diarization():
     """Loads the local SpeechBrain ECAPA-TDNN speaker encoder if available."""
     global diarizer_model, diarizer_type
-    print("[*] Inspecting local models for speaker diarization...")
+    with _diarizer_lock:
+        print("[*] Inspecting local models for speaker diarization...")
 
-    if SNAPSHOT_SPEECHBRAIN_ECAPA and os.path.exists(SNAPSHOT_SPEECHBRAIN_ECAPA):
-        print(f"[*] Found SpeechBrain ECAPA-TDNN snapshot: {SNAPSHOT_SPEECHBRAIN_ECAPA}")
-        try:
+        if SNAPSHOT_SPEECHBRAIN_ECAPA and os.path.exists(SNAPSHOT_SPEECHBRAIN_ECAPA):
+            print(f"[*] Found SpeechBrain ECAPA-TDNN snapshot: {SNAPSHOT_SPEECHBRAIN_ECAPA}")
             try:
-                from speechbrain.inference.classifiers import EncoderClassifier
-            except ImportError:
                 try:
-                    from speechbrain.inference.speaker import EncoderClassifier
+                    from speechbrain.inference.classifiers import EncoderClassifier
                 except ImportError:
-                    from speechbrain.pretrained import EncoderClassifier
+                    try:
+                        from speechbrain.inference.speaker import EncoderClassifier
+                    except ImportError:
+                        from speechbrain.pretrained import EncoderClassifier
 
-            # Prevent symlink attempts and operate in place, fully offline
-            def _offline_safe_link(src, dst, local_strategy=None):
-                if os.path.abspath(str(src)) == os.path.abspath(str(dst)):
-                    return str(dst)
-                if os.path.exists(dst):
-                    return str(dst)
+                # Prevent symlink attempts and operate in place, fully offline
+                def _offline_safe_link(src, dst, local_strategy=None):
+                    if os.path.abspath(str(src)) == os.path.abspath(str(dst)):
+                        return str(dst)
+                    if os.path.exists(dst):
+                        return str(dst)
+                    try:
+                        shutil.copy2(src, dst)
+                        return str(dst)
+                    except Exception:
+                        return str(src)
+
                 try:
-                    shutil.copy2(src, dst)
-                    return str(dst)
+                    import speechbrain.utils.fetching as sb_fetch
+                    sb_fetch.link_with_strategy = _offline_safe_link
+                    if hasattr(sb_fetch, "LocalStrategy"):
+                        sb_fetch.LocalStrategy.SYMLINK = sb_fetch.LocalStrategy.COPY
                 except Exception:
-                    return str(src)
+                    pass
+                try:
+                    import speechbrain.utils.parameter_transfer as sb_pt
+                    if hasattr(sb_pt, "link_with_strategy"):
+                        sb_pt.link_with_strategy = _offline_safe_link
+                except Exception:
+                    pass
 
-            try:
-                import speechbrain.utils.fetching as sb_fetch
-                sb_fetch.link_with_strategy = _offline_safe_link
-                if hasattr(sb_fetch, "LocalStrategy"):
-                    sb_fetch.LocalStrategy.SYMLINK = sb_fetch.LocalStrategy.COPY
-            except Exception:
-                pass
-            try:
-                import speechbrain.utils.parameter_transfer as sb_pt
-                if hasattr(sb_pt, "link_with_strategy"):
-                    sb_pt.link_with_strategy = _offline_safe_link
-            except Exception:
-                pass
+                import torch
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                print(f"[*] Loading SpeechBrain ECAPA-TDNN on {device}...")
 
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            print(f"[*] Loading SpeechBrain ECAPA-TDNN on {device}...")
+                hparams_kwargs = {
+                    "source": SNAPSHOT_SPEECHBRAIN_ECAPA,
+                    "savedir": SNAPSHOT_SPEECHBRAIN_ECAPA,
+                    "run_opts": {"device": device},
+                }
+                try:
+                    from speechbrain.utils.fetching import LocalStrategy
+                    hparams_kwargs["local_strategy"] = LocalStrategy.COPY
+                except Exception:
+                    pass
 
-            hparams_kwargs = {
-                "source": SNAPSHOT_SPEECHBRAIN_ECAPA,
-                "savedir": SNAPSHOT_SPEECHBRAIN_ECAPA,
-                "run_opts": {"device": device},
-            }
-            try:
-                from speechbrain.utils.fetching import LocalStrategy
-                hparams_kwargs["local_strategy"] = LocalStrategy.COPY
-            except Exception:
-                pass
+                diarizer_model = EncoderClassifier.from_hparams(**hparams_kwargs)
+                diarizer_type = "speechbrain-ecapa"
+                print("[+] SpeechBrain ECAPA-TDNN speaker encoder loaded (offline).")
+                return
+            except Exception as err:
+                print(f"[!] Could not load SpeechBrain ({err}).")
 
-            diarizer_model = EncoderClassifier.from_hparams(**hparams_kwargs)
-            diarizer_type = "speechbrain-ecapa"
-            print("[+] SpeechBrain ECAPA-TDNN speaker encoder loaded (offline).")
-            return
-        except Exception as err:
-            print(f"[!] Could not load SpeechBrain ({err}).")
-
-    diarizer_type = "acoustic-multifeature"
-    print("[!] Using the built-in acoustic diarizer. It is a weak fallback: install speechbrain "
-          "and cache speechbrain/spkrec-ecapa-voxceleb for real speaker embeddings.")
+        diarizer_type = "acoustic-multifeature"
+        print("[!] Using the built-in acoustic diarizer. It is a weak fallback: install speechbrain "
+              "and cache speechbrain/spkrec-ecapa-voxceleb for real speaker embeddings.")
 
 
 # ---------------------------------------------------------------------------
@@ -952,6 +959,10 @@ def perform_speaker_diarization(samples, sr, raw_segments, max_speakers=None, ex
         return [], {}
     max_speakers = DEFAULT_MAX_SPEAKERS if max_speakers is None else max_speakers
 
+    # Wait if background startup is currently loading SpeechBrain ECAPA
+    with _diarizer_lock:
+        pass
+
     print(f"[*] Computing speaker embeddings for {len(raw_segments)} segments "
           f"(engine: {diarizer_type}, max speakers: {max_speakers}{', exact' if exact else ''})...")
 
@@ -1340,6 +1351,7 @@ class TranscribeHandler(BaseHTTPRequestHandler):
                 "whisper_models": list_local_whisper_models(),
                 "diarizer_type": diarizer_type,
                 "speechbrain_ecapa": SNAPSHOT_SPEECHBRAIN_ECAPA is not None,
+                "max_upload_mb": round(MAX_UPLOAD_BYTES / (1024 * 1024), 2),
                 "offline": True,
             })
         elif path in ("/api/check-transcript", "/check-transcript"):
@@ -1737,14 +1749,24 @@ def main():
     print(f"[*] Local Whisper models: {', '.join(list_local_whisper_models()) or 'none found'}")
 
     try:
-        get_whisper_model(default_model_ref)
-    except (ModelNotFound, RuntimeError) as e:
-        print(f"[!] Default model not preloaded: {e}")
-    init_speaker_diarization()
+        httpd = make_server(port)
+    except OSError as bind_err:
+        print(f"[ERROR] Could not bind http://{HOST}:{port} ({bind_err}).")
+        print("[!] Is another server_faster_whisper.py instance already running on that port?")
+        sys.exit(1)
 
-    httpd = make_server(port)
     print(f"[*] Listening on http://{HOST}:{port} (allowed origins: {', '.join(sorted(ALLOWED_ORIGINS))})")
     print("=" * 65)
+
+    def _warmup_models():
+        init_speaker_diarization()
+        try:
+            get_whisper_model(default_model_ref)
+        except (ModelNotFound, RuntimeError) as e:
+            print(f"[!] Default model not preloaded: {e}")
+
+    threading.Thread(target=_warmup_models, daemon=True).start()
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

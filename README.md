@@ -49,10 +49,10 @@ python server_faster_whisper.py            # default model: medium
 python server_faster_whisper.py large-v3-turbo
 
 # terminal 2: UI
-npm run dev                                # http://localhost:3000
+npm run dev                                # http://localhost:3000 (or -- --port 3001)
 ```
 
-**Windows:** double-click `start.bat` (checks Node and Python packages, starts both).
+**Windows:** double-click `start.bat` (checks Node and Python packages, starts both on `http://localhost:3001`).
 
 The model dropdown in the UI selects which cached faster-whisper model the server uses per request.
 `GET http://127.0.0.1:8000/health` lists the models the server found.
@@ -72,14 +72,14 @@ The model dropdown in the UI selects which cached faster-whisper model the serve
 |---|---|---|
 | `HF_HUB_CACHE` / `HF_HOME` | `~/.cache/huggingface/hub` | Where cached models live |
 | `EASY_TSCRIBE_ORIGINS` | – | Extra allowed browser origins (comma separated) |
-| `EASY_TSCRIBE_MAX_UPLOAD_MB` | `1024` | Upload size limit |
+| `EASY_TSCRIBE_MAX_UPLOAD_MB` | `8192` | Upload size limit (MB) |
 | `EASY_TSCRIBE_MAX_SPEAKERS` | `3` | Default upper bound on speakers (the UI setting overrides it) |
 | `EASY_TSCRIBE_MIN_SILHOUETTE` | `0.08` | Default minimum silhouette score to split speakers (UI overrides it) |
 | `EASY_TSCRIBE_OUTPUTS_DIR` | `./outputs` | Directory checked for existing transcripts and mirrored saves |
 
 ## Security model
 
-- The Python server binds to `127.0.0.1` only, accepts browser requests only from `http://localhost:3000` / `http://127.0.0.1:3000`, and rejects non-loopback `Host` headers (DNS-rebinding protection).
+- The Python server binds to `127.0.0.1` only, accepts browser requests only from `http://localhost:3000` / `127.0.0.1:3000` and `http://localhost:3001` / `127.0.0.1:3001`, and rejects non-loopback `Host` headers (DNS-rebinding protection).
 - File reads and writes under `outputs/` and `transcripts/` resolve canonical paths (`os.path.realpath`) to prevent directory traversal.
 - `transcripts/` and `outputs/` should not be committed with private recordings or transcripts.
 

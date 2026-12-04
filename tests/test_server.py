@@ -76,13 +76,14 @@ def request(port, method, path, body=None, headers=None):
 
 def test_health_is_well_formed_and_leaks_no_paths(server):
     port, _ = server
-    resp, data = request(port, "GET", "/health", headers={"Origin": ORIGIN})
-    assert resp.status == 200                      # status line parsed => headers are in the right order
-    assert resp.getheader("Access-Control-Allow-Origin") == ORIGIN
-    payload = json.loads(data)
-    assert payload["status"] == "online"
-    text = data.decode()
-    assert "admin_fdr" not in text and "hf_cache_dir" not in payload and "model_path" not in payload
+    for allowed_origin in (ORIGIN, "http://localhost:3001", "http://127.0.0.1:3001"):
+        resp, data = request(port, "GET", "/health", headers={"Origin": allowed_origin})
+        assert resp.status == 200                      # status line parsed => headers are in the right order
+        assert resp.getheader("Access-Control-Allow-Origin") == allowed_origin
+        payload = json.loads(data)
+        assert payload["status"] == "online"
+        text = data.decode()
+        assert "admin_fdr" not in text and "hf_cache_dir" not in payload and "model_path" not in payload
 
 
 def test_foreign_origin_is_rejected(server):
